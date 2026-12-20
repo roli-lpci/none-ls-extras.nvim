@@ -13,6 +13,10 @@ local agent_files = {
     ["mcp.json"] = true,
 }
 
+local function failure(code, message)
+    return { row = 1, col = 1, code = code, message = message, severity = 1 }
+end
+
 return h.make_builtin({
     name = "lintlang",
     meta = {
@@ -30,7 +34,9 @@ return h.make_builtin({
     generator_opts = {
         command = "lintlang",
         args = { "scan", "--format", "json", "--", "$FILENAME" },
-        format = "json",
+        -- A parse error produces a JSON result, stderr and exit 1. Keep the source active for the next save.
+        format = "json_raw",
+        check_exit_code = { 0, 1 },
         runtime_condition = function(params)
             local path = params.bufname:gsub("\\", "/")
             return agent_files[vim.fn.fnamemodify(path, ":t")]
@@ -38,9 +44,17 @@ return h.make_builtin({
                 or path:match("/%.github/instructions/[^/]+%.instructions%.md$") ~= nil
         end,
         on_output = function(params)
+            local output = type(params.output) == "table" and params.output or {}
+            if type(output[1]) == "table" and type(output[1].input_error) == "string" then
+                return { failure("input-error", "Cannot read or parse the saved file. Correct it and save again.") }
+            end
+
             local diagnostics = {}
+            if params.err then
+                table.insert(diagnostics, failure("scan-error", "Scan failed. Check the command and save again."))
+            end
             local severities = { critical = 1, high = 1, medium = 2, low = 3, info = 3 }
-            for _, result in ipairs(params.output or {}) do
+            for _, result in ipairs(output) do
                 for _, finding in ipairs(result.structural_findings or {}) do
                     table.insert(diagnostics, {
                         row = finding.line ~= vim.NIL and finding.line or 1,
